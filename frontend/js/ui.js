@@ -2,14 +2,24 @@ function addMessage(content, role = "bot") {
     const messages = document.getElementById("messages");
     const bubble = document.createElement("div");
     bubble.className = `message ${role}`;
-    bubble.textContent = content;
+    
+    if (role === "bot" && window.marked && window.DOMPurify) {
+        bubble.innerHTML = DOMPurify.sanitize(marked.parse(content, { breaks: true }));
+    } else {
+        bubble.textContent = content;
+    }
+    
     messages.appendChild(bubble);
     messages.scrollTop = messages.scrollHeight;
     return bubble;
 }
 
 function updateMessage(bubble, content) {
-    bubble.textContent = content;
+    if (bubble.classList.contains("bot") && window.marked && window.DOMPurify) {
+        bubble.innerHTML = DOMPurify.sanitize(marked.parse(content, { breaks: true }));
+    } else {
+        bubble.textContent = content;
+    }
     const messages = document.getElementById("messages");
     messages.scrollTop = messages.scrollHeight;
 }
