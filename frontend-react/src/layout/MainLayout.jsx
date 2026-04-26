@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Activity, Database, Upload, MessageSquare, ChevronDown } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { Activity, Database, Upload, ChevronDown } from 'lucide-react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { getDatasets } from '../services/api';
 
@@ -8,6 +8,7 @@ const MainLayout = ({ children }) => {
   const location = useLocation();
   const [datasets, setDatasets] = useState([]);
   const [isSwitcherOpen, setIsSwitcherOpen] = useState(false);
+  const role = sessionStorage.getItem('role');
 
   useEffect(() => {
     const fetchDatasets = async () => {
@@ -22,7 +23,7 @@ const MainLayout = ({ children }) => {
   }, [location.pathname]); // Re-fetch on navigation to keep sync
 
   const currentDatasetId = location.pathname.split('/').pop();
-  const currentDataset = datasets.find(d => d._id === currentDatasetId);
+  const currentDataset = datasets.find(d => d.dataset_id === currentDatasetId || d._id === currentDatasetId);
 
   return (
     <div className="layout-wrapper" style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
@@ -45,18 +46,17 @@ const MainLayout = ({ children }) => {
             </h2>
           </Link>
 
-          <nav style={{ display: 'flex', gap: '1.5rem', marginLeft: '1rem' }}>
-            <Link to="/upload" className={location.pathname === '/upload' ? 'active-nav' : ''} style={{ textDecoration: 'none', color: 'var(--text-muted)', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              <Upload size={16} /> Upload
-            </Link>
-            <Link to="/datasets" className={location.pathname === '/datasets' ? 'active-nav' : ''} style={{ textDecoration: 'none', color: 'var(--text-muted)', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              <Database size={16} /> Workspace
-            </Link>
-          </nav>
+          {role !== 'admin' && (
+            <nav style={{ display: 'flex', gap: '1.5rem', marginLeft: '1rem' }}>
+              <Link to="/datasets" className={location.pathname === '/datasets' ? 'active-nav' : ''} style={{ textDecoration: 'none', color: 'var(--text-muted)', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <Database size={16} /> Workspace
+              </Link>
+            </nav>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '1.5rem' }}>
-          {datasets.length > 0 && (
+          {role !== 'admin' && datasets.length > 0 && (
             <div style={{ position: 'relative' }}>
               <button 
                 onClick={() => setIsSwitcherOpen(!isSwitcherOpen)}

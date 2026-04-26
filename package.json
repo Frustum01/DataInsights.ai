@@ -6,10 +6,14 @@
   "scripts": {
     "dev:backend": "cd backend-node && npm run dev",
     "dev:frontend": "cd frontend-react && npm run dev",
-    "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "dev:python": "cd offline-chatbot && ..\\.venv\\Scripts\\uvicorn main:app --port 8100 --reload",
+    "dev": "npx concurrently \"npm run dev:backend\" \"npm run dev:frontend\" \"npm run dev:python\"",
     "install:all": "npm install && cd backend-node && npm install && cd ../frontend-react && npm install"
   },
   "devDependencies": {
     "concurrently": "^8.2.2"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3"
   }
 }

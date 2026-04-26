@@ -1,145 +1,88 @@
-import Dataset from "../models/Dataset.js";
 import path from "path";
-// import mongoose from "mongoose";
-import { pipelineQueue } from "../queue/pipelineQueue.js";
+import crypto from "crypto";
+import fs from "fs/promises";
+import { pool } from "../config/db.js";
+import { sanitizeFilename } from "../utils/fileUtils.js";
 
 export const uploadDataset = async (req, res) => {
   try {
-    const totalElapsed = () => Date.now() - req.uploadStartTime;
-    const stepElapsed = () => {
-      const now = Date.now();
-      const elapsed = now - (req.lastStepTime || req.uploadStartTime);
-      req.lastStepTime = now;
-      return elapsed;
-    };
+    if (req.user?.role !== "admin") {
+      return res.status(403).json({ success: false, message: "Only administrators can upload datasets." });
+    }
 
     if (!req.file) {
       return res.status(400).json({ success: false, message: "No file uploaded. Use key 'dataset'." });
     }
 
-    const isMongoConnected = true; // Hardcoded true to force the mock execution flow
-    const userId = req.user?.id || "default_user"; 
-    let datasetId = `temp-${Date.now()}`;
-    let datasetPath = path.resolve(req.file.path);
+    const userEmail = req.user?.email || "default_user";
+    const datasetId = crypto.randomUUID();
+    const sanitizedName = sanitizeFilename(req.file.originalname);
+    const finalFileName = `${datasetId}_${sanitizedName}`;
 
-    if (isMongoConnected) {
-      const dataset = await Dataset.create({
-        filename: req.file.originalname,
-        filepath: datasetPath,
-        status: "processing", 
-        userId: userId
-      });
-      datasetId = dataset._id.toString();
-      const dbMsg = `[DATASET-CREATED] database record created in ${stepElapsed()}ms`;
-      console.log(dbMsg);
-      if (req.metrics) req.metrics.push(dbMsg);
-    }
+    const centralStorageDir = path.resolve(process.cwd(), "..", "uploads", "raw");
+    const finalDestPath = path.join(centralStorageDir, finalFileName);
 
-    console.log(`🚀 Queuing ML Pipeline for Dataset: ${datasetId} by ${userId}`);
+    console.log(`[UPLOAD] userEmail: ${userEmail}, datasetId: ${datasetId}, finalName: ${finalFileName}`);
 
     try {
-      await pipelineQueue.add("processDataset", {
-        datasetId,
-        datasetPath,
-        userId
-      });
-      console.log(`✅ Job added to BullMQ Queue`);
-      const pipeMsg = `[PIPELINE-SPAWNED] ML pipeline started in ${stepElapsed()}ms`;
-      console.log(pipeMsg);
-      if (req.metrics) req.metrics.push(pipeMsg);
-    } catch (queueErr) {
-      console.warn("⚠️ Queue connection failed. Falling back to native child_process spawn:", queueErr.message);
-      
-      // Native Synchronous Fallback (Great for testing environments w/o Redis)
-      const { spawn } = await import("child_process");
-      
-      const pythonScript = path.resolve(process.cwd(), '../ml_engine/run_pipeline.py');
-      const mlCwd = path.resolve(process.cwd(), '../ml_engine');
-      
-      const startTime = Date.now();
-      console.log(`[ML-START] Spawning python process at ${new Date(startTime).toISOString()}`);
-      console.log(`[PIPELINE-JOB-START] dataset_id=${datasetId}`);
-      
-      const mlProcess = spawn('python', [
-          `"${pythonScript}"`,
-          '--dataset_path', `"${datasetPath}"`,
-          '--dataset_id', datasetId,
-          '--user_id', userId
-      ], { cwd: mlCwd, shell: true });
-
-      const pipeMsgFallback = `[PIPELINE-SPAWNED] ML pipeline started in ${stepElapsed()}ms`;
-      console.log(pipeMsgFallback);
-      if (req.metrics) req.metrics.push(pipeMsgFallback);
-
-      const fs = await import("fs/promises");
-      const logPath = path.resolve(mlCwd, 'logs/system.log');
-      let mlStderrAccumulator = "";
-
-      mlProcess.stdout.on('data', (data) => console.log(`[ML-STDOUT]: ${data}`));
-      mlProcess.stderr.on('data', (data) => {
-          console.error(`[ML-STDERR]: ${data}`);
-          mlStderrAccumulator += data.toString();
-      });
-
-      mlProcess.on('exit', async (code) => {
-          console.log(`[PIPELINE-JOB-END] dataset_id=${datasetId}`);
-          const duration = (Date.now() - startTime) / 1000;
-          console.log(`[ML-END] Process completed in ${duration.toFixed(2)}s with code ${code}`);
-          
-          if (code !== 0) {
-              const errMsg = mlStderrAccumulator ? mlStderrAccumulator.trim() : `Process exited with code ${code}`;
-              const errorLog = `\n[${new Date().toISOString()}] PIPELINE_CRASH | Dataset: ${datasetId} | ExitCode: ${code} | Error: ${errMsg}`;
-              try {
-                  await fs.appendFile(logPath, errorLog);
-                  
-                  // Add fallback crash signal
-                  const crashSignalPath = path.resolve(`../ml_engine/data/users/${userId}/${datasetId}/crash.json`);
-                  await fs.mkdir(path.dirname(crashSignalPath), { recursive: true });
-                  await fs.writeFile(crashSignalPath, JSON.stringify({ error: errMsg }));
-              } catch (err) {
-                  console.error("Could not write crash signals:", err);
-              }
-          }
-
-          if (isMongoConnected) {
-              const finalStatus = code === 0 ? "completed" : "failed";
-              let metadataUpdate = { status: finalStatus };
-              
-              if (code === 0) {
-                  try {
-                      const metaPath = path.resolve(`../ml_engine/data/users/${userId}/${datasetId}/dataset_metadata.json`);
-                      const metaRaw = await fs.readFile(metaPath, "utf-8");
-                      const metaJson = JSON.parse(metaRaw);
-                      metadataUpdate.rows = metaJson.total_rows;
-                      metadataUpdate.columns = metaJson.total_columns;
-                  } catch (err) {
-                      console.warn("Could not load metadata for DB update:", err.message);
-                  }
-              }
-              
-              await Dataset.findByIdAndUpdate(datasetId, metadataUpdate);
-              console.log(`[DB] Updated dataset ${datasetId} status to ${finalStatus}`);
-              console.log(`[STATUS-UPDATED] dataset marked ${finalStatus}`);
-          }
-      });
+      await fs.mkdir(centralStorageDir, { recursive: true });
+      await fs.rename(req.file.path, finalDestPath);
+      console.log(`[FILE] Moved ${req.file.path} -> ${finalDestPath}`);
+    } catch (moveErr) {
+      console.error("[FILE-MOVE] Error:", moveErr.message);
+      try {
+        await fs.copyFile(req.file.path, finalDestPath);
+        await fs.unlink(req.file.path);
+        console.log(`[FILE-FALLBACK] Copied and unlinked ${req.file.path} -> ${finalDestPath}`);
+      } catch (copyErr) {
+        throw new Error(`Failed to store uploaded file: ${copyErr.message}`);
+      }
     }
 
-    const respMsg = `[UPLOAD-RESPONSE-SENT] response returned in ${totalElapsed()}ms total`;
-    console.log(respMsg);
-    if (req.metrics) req.metrics.push(respMsg);
+    try {
+      const userResult = await pool.query("SELECT user_id, company_id FROM users WHERE email = $1", [userEmail]);
+      const uploadedBy = userResult.rows[0]?.user_id || null;
+      let companyId = userResult.rows[0]?.company_id || null;
 
+      if (!companyId) {
+        const companyResult = await pool.query("SELECT company_id FROM companies ORDER BY created_at ASC LIMIT 1");
+        companyId = companyResult.rows[0]?.company_id;
+      }
+
+      if (!companyId) throw new Error("No company in database environment");
+
+      await pool.query(
+        `INSERT INTO datasets (dataset_id, company_id, uploaded_by, dataset_name, file_name, file_size, upload_status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          datasetId,
+          companyId,
+          uploadedBy,
+          req.file.originalname,
+          finalFileName,
+          req.file.size || null,
+          "not_cleaned",
+        ]
+      );
+
+      console.log(`[DB] Dataset record created with ID: ${datasetId}`);
+    } catch (dbErr) {
+      console.error("[DB-INSERT] Error:", dbErr.message);
+      return res.status(500).json({ success: false, message: "Database failure during upload registration" });
+    }
+
+    // Return response immediately - cleaning is triggered on demand later
     return res.status(200).json({
       success: true,
-      datasetId: datasetId,
-      path: datasetPath,
+      datasetId,
       originalName: req.file.originalname,
+      fileName: finalFileName,
       size: req.file.size,
-      message: "Dataset is being processed in the background. Please poll the status endpoint.",
-      metrics: req.metrics
+      message: "Dataset upload successful. Ready for cleaning.",
+      metrics: req.metrics,
     });
-
   } catch (error) {
-    console.error("❌ UPLOAD ERROR:", error);
-    res.status(500).json({ success: false, message: error.message || "Upload failed" });
+    console.error("[UPLOAD ERROR]", error);
+    return res.status(500).json({ success: false, message: error.message || "Upload failed" });
   }
 };

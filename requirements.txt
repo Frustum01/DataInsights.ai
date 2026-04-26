@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+httpx
+pydantic
+duckdb
+pandas
+numpy
+sqlglot
+python-multipart
+# optional
+# faiss-cpu
