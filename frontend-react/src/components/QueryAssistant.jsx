@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { Send, Bot, User, Copy, Check, Sparkles, ChevronDown } from 'lucide-react';
-import { askQuery } from '../services/api';
+import { streamQuery } from '../services/api';
 
 /* ── Markdown-like renderer (bold, bullets, numbered lists) ── */
 function RichText({ text }) {
@@ -71,40 +71,8 @@ const SUGGESTIONS = [
   "Forecast next month",
 ];
 
-/* ── Typing Animation Hook ── */
-function useTypingEffect(text, speed = 8, enabled = true) {
-  const [displayed, setDisplayed] = useState('');
-  const [done, setDone] = useState(false);
-
-  useEffect(() => {
-    if (!enabled || !text) {
-      setDisplayed(text || '');
-      setDone(true);
-      return;
-    }
-    setDisplayed('');
-    setDone(false);
-
-    // Chunk reveal (fast batches for no-lag effect)
-    let idx = 0;
-    const CHUNK = 5; // chars per tick
-    const id = setInterval(() => {
-      idx = Math.min(idx + CHUNK, text.length);
-      setDisplayed(text.slice(0, idx));
-      if (idx >= text.length) {
-        clearInterval(id);
-        setDone(true);
-      }
-    }, speed);
-    return () => clearInterval(id);
-  }, [text, speed, enabled]);
-
-  return { displayed, done };
-}
-
-/* ── Single Bot Message with typing ── */
+/* ── Single Bot Message ── */
 function BotMessage({ msg, isLatest }) {
-  const { displayed, done } = useTypingEffect(msg.content, 6, isLatest);
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
@@ -113,7 +81,7 @@ function BotMessage({ msg, isLatest }) {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const shownText = isLatest ? displayed : msg.content;
+  const isGenerating = isLatest && !msg.done;
 
   return (
     <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start' }}>
@@ -136,8 +104,8 @@ function BotMessage({ msg, isLatest }) {
           position: 'relative',
           boxShadow: '0 2px 12px rgba(0,0,0,0.25)',
         }}>
-          <RichText text={shownText} />
-          {isLatest && !done && (
+          <RichText text={msg.content} />
+          {isGenerating && (
             <span style={{
               display: 'inline-block', width: 8, height: 8,
               background: 'var(--primary)', borderRadius: '50%',
@@ -147,7 +115,7 @@ function BotMessage({ msg, isLatest }) {
           )}
 
           {/* Meta row */}
-          {done && (
+          {!isGenerating && (
             <div style={{
               display: 'flex', alignItems: 'center', justifyContent: 'space-between',
               marginTop: '0.6rem', paddingTop: '0.5rem',
@@ -258,7 +226,7 @@ const QueryAssistant = ({ datasetId }) => {
     id: 0, role: 'bot',
     content: "👋 Hello! I'm your **AI Data Assistant**. I've analyzed your dataset and I'm ready to answer questions.\n\nAsk me about totals, trends, top performers, anomalies, forecasts, or anything about your data!",
     time: getTime(),
-    intent: 'greeting', confidence: 1.0,
+    intent: 'greeting', confidence: 1.0, done: true,
   }]);
   const [input, setInput]         = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -288,35 +256,55 @@ const QueryAssistant = ({ datasetId }) => {
     }]);
     setIsLoading(true);
 
-    try {
-      const response = await askQuery(datasetId, msg);
-      let answer = response?.answer || "I'm sorry, I couldn't compute an answer for that.";
-      
-      // Check for image-related errors
-      if (answer.toLowerCase().includes("cannot read image") || 
-          answer.toLowerCase().includes("does not support image") ||
-          answer.toLowerCase().includes("model does not support image input")) {
-        answer = "⚠️ **Image Input Not Supported**\n\nThe AI model does not support image input. Please ask questions using text only. For example:\n\n- 'What is the total revenue by region?'\n- 'Show me top 5 products'\n- 'What are the monthly trends?'\n\nYou can also switch to a text-capable model in the backend settings if available.";
-      }
-      
-      const botMsgId = msgIdCounter + 1;
-      setMsgIdCounter(c => c + 2);
+    const botMsgId = msgIdCounter + 1;
+    setMsgIdCounter(c => c + 2);
 
-      setMessages(prev => [...prev, {
-        id: botMsgId, role: 'bot', content: answer, time: getTime(),
-        intent:     response?.intent,
-        confidence: response?.confidence,
-        isLatest:   true,
-      }]);
+    // Initial empty bot message
+    setMessages(prev => [...prev, {
+      id: botMsgId, role: 'bot', content: '', time: getTime(),
+      intent: null, confidence: null, isLatest: true, done: false,
+    }]);
+
+    try {
+      let fullAnswer = "";
+      await streamQuery(datasetId, msg, {
+        onMeta: (meta) => {
+          setMessages(prev => prev.map(m => 
+            m.id === botMsgId ? { ...m, intent: meta.intent, confidence: meta.confidence } : m
+          ));
+        },
+        onToken: (token) => {
+          setIsLoading(false); // Disable typing dots once tokens start arriving
+          fullAnswer += token;
+          setMessages(prev => prev.map(m => 
+            m.id === botMsgId ? { ...m, content: fullAnswer } : m
+          ));
+        },
+        onError: (error) => {
+          setMessages(prev => prev.map(m => 
+            m.id === botMsgId ? { ...m, content: `⚠️ **Error:** ${error.message}`, intent: 'error', done: true } : m
+          ));
+        },
+        onDone: () => {
+          setMessages(prev => prev.map(m => {
+            if (m.id === botMsgId) {
+              let finalAnswer = m.content;
+              if (finalAnswer.toLowerCase().includes("cannot read image") || 
+                  finalAnswer.toLowerCase().includes("does not support image") ||
+                  finalAnswer.toLowerCase().includes("model does not support image input")) {
+                finalAnswer = "⚠️ **Image Input Not Supported**\n\nThe AI model does not support image input. Please ask questions using text only. For example:\n\n- 'What is the total revenue by region?'\n- 'Show me top 5 products'\n- 'What are the monthly trends?'";
+              }
+              return { ...m, content: finalAnswer, done: true };
+            }
+            return m;
+          }));
+        }
+      });
     } catch (err) {
       console.error('[QueryAssistant]', err);
-      const errMsgId = msgIdCounter + 1;
-      setMsgIdCounter(c => c + 2);
-      setMessages(prev => [...prev, {
-        id: errMsgId, role: 'bot', time: getTime(),
-        content: '⚠️ **Connection error.** Could not reach the query engine. Please ensure the backend is running and the dataset has been processed.',
-        intent: 'error',
-      }]);
+      setMessages(prev => prev.map(m => 
+        m.id === botMsgId ? { ...m, content: `⚠️ **Connection error.** Could not reach the query engine: ${err.message}`, intent: 'error', done: true } : m
+      ));
     } finally {
       setIsLoading(false);
       inputRef.current?.focus();

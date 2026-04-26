@@ -119,6 +119,58 @@ export const askQuery = async (datasetId, question) => {
     return response.data;
 };
 
+export const streamQuery = async (datasetId, question, callbacks) => {
+    const token = sessionStorage.getItem('token');
+    const response = await fetch(`${API_URL}/chat`, {
+        method: "POST",
+        headers: { 
+            "Content-Type": "application/json",
+            ...(token ? { "Authorization": `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({ datasetId: datasetId, question }),
+    });
+
+    if (!response.ok) {
+        const body = await response.text();
+        throw new Error(body || "Chat request failed.");
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary !== -1) {
+            const eventText = buffer.slice(0, boundary).trim();
+            buffer = buffer.slice(boundary + 2);
+            boundary = buffer.indexOf("\n\n");
+
+            const lines = eventText.split(/\r?\n/);
+            for (const line of lines) {
+                if (!line.startsWith("data:")) continue;
+                const payload = JSON.parse(line.slice(5).trim());
+                if (payload.type === "token" && callbacks.onToken) {
+                    callbacks.onToken(payload.content);
+                }
+                if (payload.type === "meta" && callbacks.onMeta) {
+                    callbacks.onMeta(payload);
+                }
+                if (payload.type === "error" && callbacks.onError) {
+                    callbacks.onError(new Error(payload.content));
+                }
+                if (payload.type === "done" && callbacks.onDone) {
+                    callbacks.onDone();
+                }
+            }
+        }
+    }
+};
+
 export const getDatasets = async () => {
     const response = await api.get('/datasets');
     return response.data;
